@@ -1,0 +1,34 @@
+Categories:
+  - Security
+  - Internet
+License: MIT
+AuthorName: Golferguy36
+SourceCode: https://github.com/Golferguy36/myvpn
+IssueTracker: https://github.com/Golferguy36/myvpn/issues
+
+AutoName: MyVPN
+Summary: Simple on-device VPN filter
+Description: |-
+  MyVPN is a simple on-device VPN app that filters traffic locally using
+  Android's VpnService API. No remote VPN server is used.
+
+  Features:
+  * On-device filtering (local VPN)
+  * Per-app rules and blocklist
+  * Foreground service with notification
+
+RepoType: git
+Repo: https://github.com/Golferguy36/myvpn.git
+
+Builds:
+  - versionName: '2.3'
+    versionCode: 14
+    commit: v2.3
+    subdir: .
+    gradle:
+      - yes
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: '2.3'
+CurrentVersionCode: 14

@@ -180,24 +180,41 @@ public class MainActivity extends Activity {
             }
         });
 
-        root.addView(sectionLabel("Recently blocked"));
+        root.addView(sectionLabel("Blocked traffic (newest first)"));
         logView = new TextView(this);
         logView.setTextSize(12);
         logView.setTypeface(Typeface.MONOSPACE);
         logView.setTextColor(0xFF9CCC65);
         logView.setPadding(dp(12), dp(10), dp(12), dp(10));
         logView.setBackgroundColor(0xFF141414);
+        logView.setVerticalScrollBarEnabled(true);
+        logView.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        logView.setOnTouchListener(new View.OnTouchListener() {
+            @Override
+            public boolean onTouch(View v, android.view.MotionEvent event) {
+                v.getParent().requestDisallowInterceptTouchEvent(true);
+                if (event.getAction() == android.view.MotionEvent.ACTION_UP
+                        || event.getAction() == android.view.MotionEvent.ACTION_CANCEL) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                return false;
+            }
+        });
         LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(120));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(320));
         logLp.topMargin = dp(6);
         root.addView(logView, logLp);
 
+        root.addView(sectionLabel("Top blocked domains"));
         topView = new TextView(this);
-        topView.setTextSize(12);
+        topView.setTextSize(13);
+        topView.setTypeface(Typeface.MONOSPACE);
         topView.setTextColor(Color.LTGRAY);
+        topView.setPadding(dp(12), dp(10), dp(12), dp(10));
+        topView.setBackgroundColor(0xFF141414);
         LinearLayout.LayoutParams topLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        topLp.topMargin = dp(8);
+        topLp.topMargin = dp(6);
         root.addView(topView, topLp);
 
         Button resetStats = new Button(this);
@@ -356,6 +373,256 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------
     // actions
     // ------------------------------------------------------------------
+
+    private void onToggleClicked() {
+        Log.i("MyVPN", "toggle clicked, connected=" + LocalVpnService.connected);
+        if (LocalVpnService.connected) {
+            Intent stop = new Intent(this, LocalVpnService.class)
+                    .setAction(LocalVpnService.ACTION_STOP);
+            startService(stop);
+            return;
+        }
+        Intent prepare = VpnService.prepare(this);
+        Log.i("MyVPN", "prepare() returned " + prepare);
+        if (prepare != null) {
+            startActivityForResult(prepare, REQ_VPN);
+        } else {
+            startVpn();
+        }
+    }
+
+    private void startVpn() {
+        Intent start = new Intent(this, LocalVpnService.class)
+                .setAction(LocalVpnService.ACTION_START);
+        try {
+            Log.i("MyVPN", "starting service");
+            startService(start);
+        } catch (Throwable e) {
+            Log.e("MyVPN", "startService failed", e);
+            LocalVpnService.lastError = "startService: " + e;
+            Toast.makeText(this, "Could not start: " + e.getMessage(), Toast.LENGTH_LONG).show();
+        }
+        refresh();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        Log.i("MyVPN", "onActivityResult req=" + requestCode + " result=" + resultCode);
+        if (requestCode == REQ_VPN) {
+            if (resultCode == RESULT_OK) {
+                startVpn();
+            } else {
+                Toast.makeText(this, "VPN permission was not granted", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void askNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, REQ_NOTIF);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // per-app selection
+    // ------------------------------------------------------------------
+
+    private static final class AppEntry {
+        final String label;
+        final String pkg;
+
+        AppEntry(String label, String pkg) {
+            this.label = label;
+            this.pkg = pkg;
+        }
+    }
+
+    private List<AppEntry> loadLaunchableApps() {
+        Intent main = new Intent(Intent.ACTION_MAIN, null);
+        main.addCategory(Intent.CATEGORY_LAUNCHER);
+        List<ResolveInfo> ris = null;
+        try {
+            ris = getPackageManager().queryIntentActivities(main, 0);
+        } catch (Exception ignored) {
+        }
+        Map<String, String> byPkg = new HashMap<>();
+        if (ris != null) {
+            PackageManager pm = getPackageManager();
+            for (ResolveInfo ri : ris) {
+                if (ri == null || ri.activityInfo == null) {
+                    continue;
+                }
+                String pkg = ri.activityInfo.packageName;
+                if (pkg == null || pkg.equals(getPackageName()) || byPkg.containsKey(pkg)) {
+                    continue;
+                }
+                CharSequence l = null;
+                try {
+                    l = ri.loadLabel(pm);
+                } catch (Exception ignored) {
+                }
+                String label = l == null ? pkg : l.toString().trim();
+                if (label.isEmpty()) {
+                    label = pkg;
+                }
+                byPkg.put(pkg, label);
+            }
+        }
+        List<AppEntry> out = new ArrayList<>();
+        for (Map.Entry<String, String> e : byPkg.entrySet()) {
+            out.add(new AppEntry(e.getValue(), e.getKey()));
+        }
+        Collections.sort(out, new Comparator<AppEntry>() {
+            @Override
+            public int compare(AppEntry a, AppEntry b) {
+                int c = a.label.compareToIgnoreCase(b.label);
+                return c != 0 ? c : a.pkg.compareToIgnoreCase(b.pkg);
+            }
+        });
+        return out;
+    }
+
+    private void showAppChooser() {
+        final List<AppEntry> entries = loadLaunchableApps();
+        if (entries.isEmpty()) {
+            Toast.makeText(this, "No apps found", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final CharSequence[] labels = new CharSequence[entries.size()];
+        final boolean[] checked = new boolean[entries.size()];
+        Set<String> selected = AppRules.getApps(this);
+        for (int i = 0; i < entries.size(); i++) {
+            labels[i] = entries.get(i).label;
+            checked[i] = selected.contains(entries.get(i).pkg);
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("Apps using the VPN")
+                .setMultiChoiceItems(labels, checked, new DialogInterface.OnMultiChoiceClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which, boolean isChecked) {
+                        checked[which] = isChecked;
+                    }
+                })
+                .setPositiveButton("OK", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        Set<String> chosen = new HashSet<>();
+                        for (int i = 0; i < entries.size(); i++) {
+                            if (checked[i]) {
+                                chosen.add(entries.get(i).pkg);
+                            }
+                        }
+                        AppRules.setApps(MainActivity.this, chosen);
+                        updateAppViews();
+                        applyAppSelectionIfConnected();
+                    }
+                })
+                .setNeutralButton("Clear", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface d, int which) {
+                        AppRules.setApps(MainActivity.this, new HashSet<String>());
+                        updateAppViews();
+                        applyAppSelectionIfConnected();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void updateAppViews() {
+        if (cbApps != null) {
+            cbApps.setChecked(AppRules.onlySelectedApps(this));
+        }
+        if (appsButton != null) {
+            int n = AppRules.getApps(this).size();
+            appsButton.setText("Choose apps (" + n + " selected)");
+        }
+    }
+
+    private void applyAppRulesIfConnected() {
+        if (LocalVpnService.connected) {
+            restartVpnService();
+        }
+    }
+
+    /** A changed app selection only matters when the selected-only mode is on. */
+    private void applyAppSelectionIfConnected() {
+        if (LocalVpnService.connected && AppRules.onlySelectedApps(this)) {
+            restartVpnService();
+        }
+    }
+
+    private void restartVpnService() {
+        Intent r = new Intent(this, LocalVpnService.class)
+                .setAction(LocalVpnService.ACTION_RESTART);
+        try {
+            startService(r);
+            Toast.makeText(this, "Reconnecting to apply app selection", Toast.LENGTH_SHORT).show();
+        } catch (Throwable e) {
+            Toast.makeText(this, "Could not restart VPN: " + e.getMessage(), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // refresh
+    // ------------------------------------------------------------------
+
+    private void refresh() {
+        boolean on = LocalVpnService.connected;
+        statusView.setText(on ? "Connected" : "Disconnected");
+        statusView.setTextColor(on ? 0xFF66BB6A : 0xFFEF5350);
+        toggleButton.setText(on ? "Disconnect VPN" : "Connect VPN");
+
+        int count = Blocklist.size();
+        String detail = "DNS filter \u00b7 " + count + " built-in blocked domains";
+        if (!Blocklist.filterEnabled) {
+            detail += " \u00b7 filtering off";
+        }
+        if (LocalVpnService.lastError != null && !on) {
+            detail += "\nLast error: " + LocalVpnService.lastError;
+        }
+        detailView.setText(detail);
+
+        long allTimeQ = Stats.queries();
+        long allTimeB = Stats.blocked();
+        long sessionQ = LocalVpnService.totalQueries.get();
+        long sessionB = LocalVpnService.blockedQueries.get();
+        String since = DateFormat.format("MMM d, yyyy", new Date(Stats.since())).toString();
+        StringBuilder sb = new StringBuilder();
+        sb.append("This session: ").append(sessionQ).append(" queries, ")
+                .append(sessionB).append(" blocked\n");
+        sb.append("All time (since ").append(since).append("): ")
+                .append(allTimeQ).append(" queries, ").append(allTimeB).append(" blocked");
+        statsView.setText(sb.toString());
+
+        List<String> top = Stats.topBlocked(15);
+        if (top.isEmpty()) {
+            topView.setText("(none yet)");
+        } else {
+            StringBuilder t = new StringBuilder();
+            for (int i = 0; i < top.size(); i++) {
+                if (i > 0) t.append('\n');
+                t.append(top.get(i));
+            }
+            topView.setText(t.toString());
+        }
+
+        List<String> recent = LocalVpnService.getRecentBlocked();
+        if (recent.isEmpty()) {
+            logView.setText("No blocked requests yet.\n"
+                    + "Blocked traffic will appear here live (newest first).");
+        } else {
+            StringBuilder log = new StringBuilder();
+            for (int i = recent.size() - 1; i >= 0; i--) {
+                if (log.length() > 0) log.append('\n');
+                log.append(recent.get(i));
+            }
+            logView.setText(log.toString());
+        }
+    }
 
     private void onToggleClicked() {
         Log.i("MyVPN", "toggle clicked, connected=" + LocalVpnService.connected);

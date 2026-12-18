@@ -48,7 +48,7 @@ public class LocalVpnService extends VpnService implements Runnable {
     private static final String FAKE_DNS = "10.111.222.1";
     private static final String[] UPSTREAMS = {"1.1.1.1", "8.8.8.8"};
 
-    private static final int MAX_LOG = 25;
+    private static final int MAX_LOG = 500;
 
     // --- state shared with MainActivity (polled from the UI thread) ---
     public static volatile boolean connected = false;
